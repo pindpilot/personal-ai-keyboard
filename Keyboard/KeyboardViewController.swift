@@ -14,6 +14,8 @@ final class KeyboardViewController: UIInputViewController {
     var demoMode = false
     var demoInsert: ((String) -> Void)?
     private var latestAnswer: Answer?
+    private var undoPair: (original: String, fixed: String)?
+    private let undoButton = UIButton(type: .system)
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -26,7 +28,7 @@ final class KeyboardViewController: UIInputViewController {
             stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 6),
             stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -6)
         ])
-        view.heightAnchor.constraint(equalToConstant: 450).isActive = true
+        view.heightAnchor.constraint(equalToConstant: 490).isActive = true
         question.isEditable = false; question.font = .preferredFont(forTextStyle: .body)
         question.backgroundColor = .secondarySystemBackground
         question.accessibilityLabel = "Question. Use selected text or Paste question to load it."
@@ -50,7 +52,14 @@ final class KeyboardViewController: UIInputViewController {
         copy.setTitle("Copy", for: .normal); copy.addTarget(self, action: #selector(copyAnswer), for: .touchUpInside)
         insert.isEnabled = false; copy.isEnabled = false
         let footer = row([insert, copy, button("Next keyboard", action: #selector(nextKeyboard))])
-        [sourceRow, question, requestRow, result, status].forEach(stack.addArrangedSubview)
+        let fixButton = UIButton(type: .system)
+        fixButton.setTitle("Theek kar", for: .normal); fixButton.titleLabel?.font = .boldSystemFont(ofSize: 18)
+        fixButton.backgroundColor = .systemBlue; fixButton.setTitleColor(.white, for: .normal); fixButton.layer.cornerRadius = 8
+        fixButton.addTarget(self, action: #selector(fixText), for: .touchUpInside)
+        undoButton.setTitle("Wapas", for: .normal); undoButton.isEnabled = false
+        undoButton.addTarget(self, action: #selector(undoFix), for: .touchUpInside)
+        let fixRow = row([fixButton, undoButton]); fixRow.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        [fixRow, sourceRow, question, requestRow, result, status].forEach(stack.addArrangedSubview)
         for letters in ["qwertyuiop", "asdfghjkl", "zxcvbnm"] {
             let keys = String(letters).map { char -> UIButton in
                 let key = UIButton(type: .system); key.setTitle(String(char), for: .normal)
@@ -112,6 +121,47 @@ final class KeyboardViewController: UIInputViewController {
             } catch is CancellationError { self.status.text = "Cancelled." }
             catch { self.status.text = error.localizedDescription }
         }
+    }
+    @objc private func fixText() {
+        guard operation == nil else { return }
+        guard hasFullAccess else { status.text = KeyboardFailure.noFullAccess.localizedDescription; return }
+        let proxy = textDocumentProxy
+        let selected = proxy.selectedText ?? ""
+        let before = proxy.documentContextBeforeInput ?? ""
+        let after = proxy.documentContextAfterInput ?? ""
+        let useSelection = !selected.isEmpty
+        let original = useSelection ? selected : before + after
+        guard !original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { status.text = "Pehla chat ch likh, fer Theek kar daba."; return }
+        let tool = Corrector(accountID: KeyStore.read("account"), token: KeyStore.read("cloudflare"), freePlanConfirmed: KeyStore.read("free") == "yes")
+        status.text = "Theek kar reha..."
+        operation = Task { [weak self] in
+            guard let self else { return }
+            defer { self.operation = nil }
+            do {
+                let fixed = try await tool.fix(original)
+                try Task.checkCancellation()
+                let p = self.textDocumentProxy
+                let same = useSelection ? (p.selectedText ?? "") == original : ((p.documentContextBeforeInput ?? "") + (p.documentContextAfterInput ?? "")) == original
+                guard same else { self.status.text = "Text badal gya, fer daba."; return }
+                if fixed == original { self.status.text = "Pehla ton theek aw."; return }
+                if !useSelection {
+                    if !after.isEmpty { p.adjustTextPosition(byCharacterOffset: after.count) }
+                    for _ in 0..<original.count { p.deleteBackward() }
+                }
+                p.insertText(fixed)
+                self.undoPair = (original, fixed); self.undoButton.isEnabled = true
+                self.status.text = "Theek ho gya. Galat lage ta Wapas daba."
+            } catch is CancellationError { self.status.text = "Cancelled." }
+            catch { self.status.text = error.localizedDescription }
+        }
+    }
+    @objc private func undoFix() {
+        guard let pair = undoPair else { return }
+        let p = textDocumentProxy
+        guard (p.documentContextBeforeInput ?? "").hasSuffix(pair.fixed) else { status.text = "Wapas nhi ho sakda, text badal gya."; return }
+        for _ in 0..<pair.fixed.count { p.deleteBackward() }
+        p.insertText(pair.original)
+        undoPair = nil; undoButton.isEnabled = false; status.text = "Pehla wala text wapas."
     }
     @objc private func cancel() { operation?.cancel() }
     @objc private func insertAnswer() {

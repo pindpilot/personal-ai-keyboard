@@ -19,4 +19,12 @@ final class ProviderTests: XCTestCase {
         let answer = try await DemoService().answer(question: "Hello", liveSearch: true)
         XCTAssertTrue(answer.text.contains("DEMO ANSWER")); XCTAssertFalse(answer.searched); XCTAssertTrue(answer.sources.isEmpty)
     }
+    func testCorrectorRejectsWildRewrite() {
+        XCTAssertNil(Corrector.clean("this is a totally different long sentence now", original: "tu kithe ae"))
+        XCTAssertEqual(Corrector.clean("\"tu kithe ae\"", original: "tu kithe ae"), "tu kithe ae")
+    }
+    func testCorrectorNeedsFreeGate() async {
+        do { _ = try await Corrector(accountID: String(repeating: "a", count: 32), token: "x", freePlanConfirmed: false).fix("hello"); XCTFail("Must reject") }
+        catch { XCTAssertEqual(error.localizedDescription, KeyboardFailure.freePlanNotConfirmed.localizedDescription) }
+    }
 }
